@@ -1,8 +1,4 @@
-# Module 11 - Kubernetes on AWS - EKS
-
-This repository contains a demo project created as part of my **DevOps studies** in the [TechWorld with Nana – DevOps Bootcamp](https://www.techworld-with-nana.com/devops-bootcamp).
-
-**Demo Project:** Complete CI/CD Pipeline with EKS and AWS ECR
+# Complete CI/CD Pipeline with EKS and AWS ECR
 
 **Technologies used:** Kubernetes, Jenkins, AWS EKS, AWS ECR, Java, Maven, Linux, Docker, Git
 
@@ -20,100 +16,108 @@ This repository contains a demo project created as part of my **DevOps studies**
 
 ---
 
-### Prerequisites
+## Prerequisites
 
 Before starting, complete the following module:
 
-- **CD - Deploy to EKS cluster from Jenkins Pipeline**: https://github.com/explicit-logic/eks-module-11.4
+- [CD - Deploy to EKS cluster from Jenkins Pipeline](https://github.com/explicit-logic/eks-module-11.4)
 
-### Overview
+## Overview
 
-![](./images/overview.png)
+![Pipeline overview](./images/overview.png)
 
+---
 
-- Create credentials in Jenkins
-- Adjust building and tagging
-- Create Secret for ECR
-- Update Jenkinsfile
+## 1. Create a Private AWS ECR Docker Repository
 
+> **About ECR:**
+> - You can create an unlimited number of private repositories
+> - Each application gets its own repository
+> - Each repository holds multiple image versions via tags
 
-### Create private AWS ECR Docker repository
+1. Navigate to **Elastic Container Registry** → **Create repository**
+2. Set the repository name to `java-maven-app`
+3. Click **Create**
 
-> - Unlimited number of private repositories
-> - Repository per application
-> - Each App would have multiple version tags
+![ECR repository creation](./images/create-ecr-repo.png)
 
-- Navigate to `Elastic Container Registry` -> Create repository
+---
 
-Repository name: `java-maven-app`
+## 2. Create ECR Credentials in Jenkins
 
-![](./images/create-ecr-repo.png)
+1. Navigate to **Elastic Container Registry** → **java-maven-app**
+2. Click **View push commands**
 
-- Create
+3. Run the following command to retrieve your ECR password:
 
-
-### Create credentials in Jenkins
-
-- Navigate to `Elastic Container Registry` -> `java-maven-app`
-
-- Click `View push commands`
-
-Run to get your password
 ```sh
-aws ecr get-login-password --region <your-region>
+aws ecr get-login-password --region <REGION>
 ```
 
-![](./images/push-commands.png)
+![ECR push commands](./images/push-commands.png)
 
-- Navigate to `Manage Jenkins` -> `Credentials` -> `System` -> `Global`
+4. In Jenkins, navigate to **Manage Jenkins** → **Credentials** → **System** → **Global**
+5. Click **Add Credentials** and fill in:
 
-- Add Credentials
+| Field    | Value                                                            |
+| -------- | ---------------------------------------------------------------- |
+| Kind     | `Username with password`                                         |
+| Username | `AWS`                                                            |
+| Password | The output from `aws ecr get-login-password`                     |
+| ID       | `ecr`                                                            |
 
-Type: `Username with password`
-Password: < your password from running `aws ecr get-login-password` command >
-ID: `ecr`
+![ECR credentials in Jenkins](./images/ecr-creds.png)
 
-![](./images/ecr-creds.png)
+6. Click **Create**
 
-- Create
+> **Note:** ECR login tokens expire after **12 hours**. If builds fail with authentication errors, regenerate the password and update this credential.
 
-### Create Secret for AWS ECR
+---
+
+## 3. Create a Kubernetes Secret for AWS ECR
+
+The EKS cluster needs a `docker-registry` secret to pull images from the private ECR repository.
 
 1. Configure your local connection to the EKS cluster:
 
 ```sh
 aws configure list
-aws eks update-kubeconfig --name demo-cluster --region <your-region>
+aws eks update-kubeconfig --name demo-cluster --region <REGION>
 ```
 
-2. Create the Docker registry secret:
+2. Get the **Docker server URL** from the ECR push commands:
 
-Get `docker server URL` from ECR push commands
-![](./images/docker-server.png)
+![Docker server URL](./images/docker-server.png)
+
+3. Create the Docker registry secret:
 
 ```sh
 kubectl create secret docker-registry ecr \
-  --docker-server=<your ecr server from push commands> \
+  --docker-server=<ACCOUNT_ID>.dkr.ecr.<REGION>.amazonaws.com \
   --docker-username=AWS \
-  --docker-password=< your password from running `aws ecr get-login-password` command >
+  --docker-password=$(aws ecr get-login-password --region <REGION>)
 ```
 
-3. Verify the secret was created:
+4. Verify the secret was created:
 
 ```sh
-kubectl get secret
+kubectl get secret ecr
 ```
 
-## Install `gettext-base` on Jenkins
+> **Note:** Like the Jenkins credential, this secret uses a 12-hour ECR token. For production setups, consider automating token refresh with a CronJob or an ECR credential helper.
 
-The `gettext-base` package provides the `envsubst` command used for variable substitution in manifest templates.
+---
+
+## 4. Install `gettext-base` on Jenkins
+
+The `gettext-base` package provides the `envsubst` command, which is used to substitute environment variables in Kubernetes manifest templates during deployment.
 
 1. Connect to the Jenkins server and enter the Jenkins container:
 
 ```sh
 ssh root@<DROPLET_IP>
 docker ps
-docker exec -it -u 0 <container_id> bash
+docker exec -it -u 0 <CONTAINER_ID> bash
 ```
 
 2. Install `gettext-base` and verify the installation:
@@ -123,25 +127,36 @@ apt-get update && apt-get install -y gettext-base
 envsubst -V
 ```
 
-## Write K8s Manifest Files for Deployment and Service
+---
+
+## 5. Write Kubernetes Manifest Templates
 
 The Kubernetes manifest files define how the application is deployed and exposed:
 
-- [Deployment config](./kubernetes/deployment.yaml)
-- [Service config](./kubernetes/service.yaml)
+- [kubernetes/deployment.yaml](./kubernetes/deployment.yaml) — creates a Deployment with 2 replicas, referencing the `ecr` image pull secret
+- [kubernetes/service.yaml](./kubernetes/service.yaml) — exposes the application on port 80 (forwarding to container port 8080)
 
-> **Note:** The variables `$APP_NAME` and `$APP_IMAGE` are substituted with actual values using `envsubst` during the pipeline deploy stage.
+> **Note:** The variables `$APP_NAME` and `$APP_IMAGE` in these files are **not** Kubernetes-native variables. They are placeholders that `envsubst` replaces with actual values during the pipeline's deploy stage.
 
-## Update Jenkinsfile
+---
 
-See: [](./Jenkinsfile)
+## 6. Update the Jenkinsfile
 
-`DOCKER_SERVER` - your ECR server from push commands
+See the full pipeline definition: [Jenkinsfile](./Jenkinsfile)
 
-![](./images/docker-server.png)
+Key configuration to update:
 
+| Parameter       | Description                           | Example                                          |
+| --------------- | ------------------------------------- | ------------------------------------------------ |
+| `DOCKER_SERVER` | Your ECR registry URL                 | `123456789012.dkr.ecr.eu-central-1.amazonaws.com` |
+| `DOCKER_REPO`   | The ECR repository name               | `java-maven-app`                                 |
+| `GITHUB_REPO`   | Your GitHub repository (owner/repo)   | `explicit-logic/eks-module-11.7`                 |
 
-## Configure a Multibranch Pipeline in Jenkins
+![Docker server URL in push commands](./images/docker-server.png)
+
+---
+
+## 7. Configure a Multibranch Pipeline in Jenkins
 
 ### Install the Required Plugin
 
@@ -160,11 +175,11 @@ Jenkins needs a GitHub Personal Access Token to clone the repository and update 
 2. Set **Note** to `jenkins`
 3. Select the following scopes:
 
-| Scope              | Reason                              |
-| ------------------- | ----------------------------------- |
-| `admin:repo_hook`  | Create, read, and delete webhooks   |
-| `public_repo`      | Access public repositories          |
-| `repo:status`      | Update commit statuses              |
+| Scope             | Reason                            |
+| ----------------- | --------------------------------- |
+| `admin:repo_hook` | Create, read, and delete webhooks |
+| `public_repo`     | Access public repositories        |
+| `repo:status`     | Update commit statuses            |
 
 4. Click **Generate token** and copy it immediately
 
@@ -189,10 +204,10 @@ Jenkins needs a GitHub Personal Access Token to clone the repository and update 
 
 Click **Add source** → **GitHub** and configure:
 
-| Field                | Value                                              |
-| -------------------- | -------------------------------------------------- |
-| Credentials          | `github`                                           |
-| Repository HTTPS URL | `https://github.com/explicit-logic/eks-module-11.7` |
+| Field                | Value                                               |
+| -------------------- | --------------------------------------------------- |
+| Credentials          | `github`                                            |
+| Repository HTTPS URL | `https://github.com/<YOUR_USER>/eks-module-11.7`    |
 
 Click **Validate** to confirm access.
 
@@ -216,7 +231,7 @@ Click **Validate** to confirm access.
 
 ---
 
-## Add AWS Credentials to Jenkins
+## 8. Add AWS Credentials to Jenkins
 
 ### Create an IAM User for Jenkins
 
@@ -257,19 +272,36 @@ eksctl create iamidentitymapping \
 
 ### Store Credentials in Jenkins
 
-1. Go to `cicd-ecr` → **Credentials** → **Global** → **Add Credentials**
+1. Navigate to the `cicd-ecr` pipeline → **Credentials** → **Global** → **Add Credentials**
 2. Add two **Secret text** credentials:
 
-| ID                       | Secret               |
-| ------------------------ | -------------------- |
-| `AWS_ACCESS_KEY_ID`      | `<Access key>`       |
-| `AWS_SECRET_ACCESS_KEY`  | `<Secret access key>` |
+| ID                      | Secret                |
+| ----------------------- | --------------------- |
+| `AWS_ACCESS_KEY_ID`     | Your access key       |
+| `AWS_SECRET_ACCESS_KEY` | Your secret access key |
 
 ![Jenkins AWS credentials](./images/jenkins-aws-creds.png)
 
 ---
 
-## Run the Pipeline
+## 9. Run the Pipeline
 
-Trigger the pipeline and verify the deployment.
+Once all credentials and configurations are in place, trigger the pipeline:
 
+1. Navigate to the `cicd-ecr` pipeline in Jenkins
+2. Select the `main` branch and click **Build Now**
+3. Monitor the build stages: version increment → build → Docker image push → deploy → version commit
+
+After a successful run, verify the deployment:
+
+```sh
+kubectl get pods
+kubectl get svc
+```
+
+**Demo:**
+
+![Pipeline demo](./images/demo.gif)
+
+---
+Reference: https://www.techworld-with-nana.com/devops-bootcamp
